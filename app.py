@@ -5,6 +5,9 @@ import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import train_test_split
 
+# =========================
+# Constants
+# =========================
 ELO_START = 1500
 K_FACTOR = 32
 HOME_FIELD_ADV = 55
@@ -14,16 +17,18 @@ st.set_page_config(
     layout="centered",
 )
 
+# =========================
+# Data Loading
+# =========================
 @st.cache_data
-def load_game_data(seasons=range(2025,2027)):
-    games = nflreadpy.load_schedules(seasons)
-    games = games.to_pandas()
-    games = games.dropna(subset=["home_score", "away_score"])
-
-    return games
+def load_game_data(seasons=range(2025, 2027)):
+    games = nflreadpy.load_schedules(seasons).to_pandas()
+    return games.dropna(subset=["home_score", "away_score"])
 
 
-
+# =========================
+# Team Statistics
+# =========================
 @st.cache_data
 def build_team_stats(games):
     home = games[['home_team', 'home_score', 'away_score']].copy()
@@ -33,7 +38,6 @@ def build_team_stats(games):
     away.columns = ['team', 'points_for', 'points_against']
 
     df = pd.concat([home, away])
-
     df['win'] = (df['points_for'] > df['points_against']).astype(int)
 
     stats = df.groupby('team').agg(
@@ -44,9 +48,12 @@ def build_team_stats(games):
     )
 
     stats['win_pct'] = stats['wins'] / stats['games_played'] * 100
-
     return stats
 
+
+# =========================
+# Training Data + ELO
+# =========================
 @st.cache_data
 def build_training_data(games, team_stats):
     teams = pd.unique(games[['home_team', 'away_team']].values.ravel())
@@ -64,16 +71,16 @@ def build_training_data(games, team_stats):
         away_elo = elo[away]
 
         rows.append({
-            'pf_diff': team_stats.loc[home, 'avg_points_for'] -
-                       team_stats.loc[away, 'avg_points_for'],
-            'pa_diff': team_stats.loc[home, 'avg_points_against'] -
-                       team_stats.loc[away, 'avg_points_against'],
+            'pf_diff': team_stats.loc[home, 'avg_points_for']
+                       - team_stats.loc[away, 'avg_points_for'],
+            'pa_diff': team_stats.loc[home, 'avg_points_against']
+                       - team_stats.loc[away, 'avg_points_against'],
             'elo_diff': home_elo - away_elo,
             'label': int(home_score > away_score)
         })
 
         exp_home = expected_score(home_elo, away_elo)
-        home_actual = 1 if home_score > away_score else 0
+        home_actual = int(home_score > away_score)
 
         elo[home] += K_FACTOR * (home_actual - exp_home)
         elo[away] += K_FACTOR * ((1 - home_actual) - (1 - exp_home))
@@ -81,8 +88,9 @@ def build_training_data(games, team_stats):
     return pd.DataFrame(rows), elo
 
 
-
-
+# =========================
+# Model Training
+# =========================
 @st.cache_resource
 def train_model(train_df):
     X = train_df[['pf_diff', 'pa_diff', 'elo_diff']]
@@ -95,36 +103,41 @@ def train_model(train_df):
     model = LogisticRegression(max_iter=1000)
     model.fit(X_train, y_train)
 
-    accuracy = model.score(X_test, y_test)
-    return model, accuracy
+    return model, model.score(X_test, y_test)
 
 
-def predict_match(team1, team2):
-    features = np.array([[
+# =========================
+# Feature Builder
+# =========================
+def build_features(team1, team2):
+    return np.array([[
+        team_stats.loc[team1, 'avg_points_for']
+        - team_stats.loc[team2, 'avg_points_for'],
 
-        team_stats.loc[team1, 'avg_points_for'] -
-        team_stats.loc[team2, 'avg_points_for'],
-
-        team_stats.loc[team1, 'avg_points_against'] -
-        team_stats.loc[team2, 'avg_points_against'],
+        team_stats.loc[team1, 'avg_points_against']
+        - team_stats.loc[team2, 'avg_points_against'],
 
         elo[team1] - elo[team2]
     ]])
 
-    prob = model.predict_proba(features)[0][1]
-    winner = team1 if prob > 0.5 else team2
-    confidence = prob if prob > 0.5 else 1 - prob
 
-    return winner, confidence
+def predict_match(team1, team2):
+    features = build_features(team1, team2)
+    prob_home = model.predict_proba(features)[0][1]
+
+    winner = team1 if prob_home > 0.5 else team2
+    confidence = prob_home if prob_home > 0.5 else 1 - prob_home
+
+    return winner, confidence, prob_home
+
 
 # =========================
-# Streamlit App UI
+# Streamlit UI
 # =========================
-
 st.title("🏈 NFL Match Predictor")
 
 with st.spinner("Loading NFL data..."):
-    games = load_game_data(seasons=range(2025,2027))
+    games = load_game_data()
 
     if games.empty:
         st.error("No completed games found. Check season range.")
@@ -132,8 +145,6 @@ with st.spinner("Loading NFL data..."):
 
     team_stats = build_team_stats(games)
     train_df, elo = build_training_data(games, team_stats)
-    model, accuracy = train_model(train_df)
-
 
     if train_df.empty:
         st.error("Training data is empty.")
@@ -153,21 +164,12 @@ if st.button("Predict Winner"):
     if team1 == team2:
         st.warning("Choose two different teams.")
     else:
-        winner, confidence = predict_match(team1, team2)
-        st.success(f"🏆 Predicted Winner: **{winner}**")
-
-        prob_home = model.predict_proba(np.array([[
-            team_stats.loc[team1, 'avg_points_for'] - team_stats.loc[team2, 'avg_points_for'],
-            team_stats.loc[team1, 'avg_points_against'] - team_stats.loc[team2, 'avg_points_against'],
-            elo[team1] - elo[team2]
-        ]]))[0][1]
-
+        winner, confidence, prob_home = predict_match(team1, team2)
         prob_away = 1 - prob_home
 
-        # Predicted matchup win chance
-        st.metric(label=f"{team1} Win Chance", value=f"{prob_home*100:.1f}%")
-        st.metric(label=f"{team2} Win Chance", value=f"{prob_away*100:.1f}%")
-
+        st.success(f"🏆 Predicted Winner: **{winner}**")
+        st.metric(f"{team1} Win Chance", f"{prob_home * 100:.1f}%")
+        st.metric(f"{team2} Win Chance", f"{prob_away * 100:.1f}%")
 
 st.subheader("📊 Team Comparison")
 comparison = pd.DataFrame({
