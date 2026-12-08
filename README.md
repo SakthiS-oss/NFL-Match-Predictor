@@ -1,191 +1,90 @@
-🏈 NFL Match Predictor (ELO + Machine Learning)
+# 🏈 NFL Match Predictor
 
-An interactive NFL game prediction application built with Python, scikit-learn, and Streamlit.
-This project uses historical NFL data, statistical feature engineering, and a custom ELO rating system to predict game outcomes and win probabilities.
+An interactive NFL game predictor built with Python, scikit-learn and Streamlit. It combines a
+FiveThirtyEight-style **Elo rating system** with a **logistic regression** model trained on
+every game since 2002, and reports how accurate it really is on games it has never seen.
 
-📌 Project Overview
+## What the app does
 
-This application predicts the winner of an NFL matchup based on:
+| Tab | What you get |
+| --- | --- |
+| **Matchup** | Pick any home and away team (or a neutral site) and get each side's win probability, an Elo-based point spread and a side-by-side team comparison. |
+| **Upcoming games** | Predictions for the next week on the schedule, with the betting line's implied probability alongside for comparison. |
+| **Power rankings** | All 32 teams ranked by Elo, with record, point differential, recent scoring form and a sparkline of each team's rating this season. |
+| **How accurate is it?** | Back-tested accuracy, Brier score and log loss versus simple baselines, accuracy by season, and a calibration table. |
 
-Average points scored
+## How it works
 
-Average points allowed
+### Data
+Schedules and scores come from [nflverse](https://github.com/nflverse) via `nflreadpy` (with a
+direct CSV fallback). Relocated franchises are merged (OAK→LV, SD→LAC, STL→LA) so each team has
+one continuous history. Data is cached for 6 hours, so new results show up automatically.
 
-ELO rating differential
+### Elo ratings
+Games are processed in kickoff order. Each team starts at 1500 and after every game:
 
-Home-field advantage
+- **Expected result:** `E = 1 / (1 + 10^(-(Rhome + HFA - Raway) / 400))`
+- **Home-field advantage:** +48 Elo (0 at neutral sites)
+- **K-factor:** 20, scaled by a **margin-of-victory multiplier**, so a 30-point win counts for more than a 1-point win, but a heavy favourite's blowout counts for less
+- **Ties** score 0.5 for each team
+- **Offseason:** every rating is pulled one third of the way back to 1500
 
-Logistic regression classification
+### Model features
+For each game, using only what was known **before kickoff**:
 
-Users can select two teams and instantly receive:
+| Feature | Meaning |
+| --- | --- |
+| `elo_diff` | Home Elo + home-field advantage − away Elo |
+| `form_pf_diff` | Difference in recent points scored (exponentially weighted) |
+| `form_pa_diff` | Difference in recent points allowed |
+| `rest_diff` | Difference in days of rest (capped at ±7) |
 
-🏆 Predicted winner
+The features are standardized and fed to a logistic regression that outputs the home team's win probability.
 
-📊 Win probability for each team
+### Honest evaluation
+Each test season is predicted by a model trained **only on earlier seasons**, so nothing about
+the outcome leaks into the inputs. Results on 2020 through week 13 of 2026 (1,880 games):
 
-📈 Team statistical comparison
+| | Accuracy | Brier score ↓ |
+| --- | --- | --- |
+| **This model** | **63.8%** | **0.221** |
+| Elo only | 63.7% | 0.222 |
+| Always pick the home team | 53.8% | – |
+| Betting line (reference) | 66.7% | 0.211 |
 
-🔢 ELO-based strength comparison
+For context, about 63–67% is the realistic ceiling for pre-game NFL picks. Even the betting
+markets miss one game in three.
 
-The goal of this project was to combine sports analytics, machine learning, and interactive deployment into a complete end-to-end data science application.
+## Run it locally
 
-🧠 Model & Methodology
-1️⃣ Data Source
-
-Historical NFL schedules and scores are loaded using:
-
-nflreadpy
-
-Completed games are filtered and transformed into team-level features.
-
-2️⃣ Feature Engineering
-
-For each matchup, the model uses:
-
-Points For Differential
-
-Points Against Differential
-
-ELO Rating Differential
-
-Home-Field Advantage Boost
-
-ELO ratings are computed sequentially using:
-
-𝐸
-𝑥
-𝑝
-𝑒
-𝑐
-𝑡
-𝑒
-𝑑
-𝑆
-𝑐
-𝑜
-𝑟
-𝑒
-=
-1
-1
-+
-10
-(
-𝑂
-𝑝
-𝑝
-𝑅
-𝑎
-𝑡
-𝑖
-𝑛
-𝑔
-−
-𝑅
-𝑎
-𝑡
-𝑖
-𝑛
-𝑔
-)
-/
-400
-ExpectedScore=
-1+10
-(OppRating−Rating)/400
-1
-	​
-
-
-Initial rating: 1500
-
-K-factor: 32
-
-Home-field advantage: +55 Elo
-
-ELO is updated after every game to reflect team strength dynamically.
-
-3️⃣ Machine Learning Model
-
-The project uses:
-
-Logistic Regression (scikit-learn)
-
-Train/test split (80/20)
-
-Model accuracy evaluation
-
-The model outputs a win probability for the selected home team.
-
-🚀 How to Run Locally
-1️⃣ Clone the repository
+```bash
 git clone https://github.com/yourusername/nfl-match-predictor.git
 cd nfl-match-predictor
-2️⃣ Create a virtual environment
 python -m venv venv
-
-Activate:
-
-Windows:
-
-venv\Scripts\activate
-
-Mac/Linux:
-
-source venv/bin/activate
-3️⃣ Install dependencies
+source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
-
-If no requirements file:
-
-pip install streamlit nflreadpy pandas numpy scikit-learn
-4️⃣ Run the app
 streamlit run app.py
-📊 Example Output
+```
 
-After selecting two teams, the app displays:
+Run the tests with `pytest`.
 
-Predicted Winner
+## Project layout
 
-Home Team Win Probability (%)
+```
+app.py            Streamlit interface
+model.py          Data prep, Elo, features, model, evaluation (no Streamlit, so it's testable)
+tests/            Unit tests, including checks that features never use future games
+requirements.txt
+```
 
-Away Team Win Probability (%)
+## Ideas for next steps
 
-Statistical comparison table
+- Add quarterback changes or injuries (the biggest thing Elo misses)
+- Predict the point spread and total, not just the winner
+- Simulate the rest of the season for playoff odds
 
-Model accuracy metric
+## Tech stack
+Python · pandas · NumPy · scikit-learn · Streamlit · nflreadpy
 
-🛠 Tech Stack
-
-Python
-
-pandas
-
-NumPy
-
-scikit-learn
-
-Streamlit
-
-nflreadpy
-
-📈 Key Skills Demonstrated
-
-Feature engineering from real-world data
-
-Implementation of ELO rating system
-
-Logistic regression classification
-
-Model evaluation & validation
-
-Interactive web app deployment
-
-Performance optimization using caching
-
-End-to-end ML workflow
-
-⚠️ Disclaimer
-
-This model is for educational and analytical purposes only.
-Predictions are based on historical data and do not guarantee future outcomes.
+## ⚠️ Disclaimer
+For educational and analytical purposes only. Not betting advice.
