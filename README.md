@@ -8,10 +8,12 @@ every game since 2002, and reports how accurate it really is on games it has nev
 
 | Tab | What you get |
 | --- | --- |
-| **Matchup** | Pick any home and away team (or a neutral site) and get each side's win probability, an Elo-based point spread and a side-by-side team comparison. |
-| **Upcoming games** | Predictions for the next week on the schedule, with the betting line's implied probability alongside for comparison. |
+| **Matchup** | Pick any home and away team (or a neutral site) and get each side's win probability, a predicted point spread and total, and a side-by-side team comparison. |
+| **Upcoming games** | Predictions for the next week on the schedule (winner, spread and total), with the betting line alongside for comparison. |
 | **Power rankings** | All 32 teams ranked by Elo, with record, point differential, recent scoring form and a sparkline of each team's rating this season. |
-| **How accurate is it?** | Back-tested accuracy, Brier score and log loss versus simple baselines, accuracy by season, and a calibration table. |
+| **Playoff odds** | Each team's chance to make the playoffs, win its division and earn the #1 seed, from 10,000 Monte Carlo simulations of the rest of the season. |
+| **Model vs betting line** | This week's games where the model and the betting line disagree most, plus the back-tested record of how those disagreements turned out. |
+| **How accurate is it?** | Back-tested accuracy, Brier score and log loss versus simple baselines, spread and total error, accuracy by season, and a calibration table. |
 
 ## How it works
 
@@ -85,8 +87,8 @@ requirements.txt
 ## Ideas for next steps
 
 - Add quarterback changes or injuries (the biggest thing Elo misses)
-- Predict the point spread and total, not just the winner
-- Simulate the rest of the season for playoff odds
+- Use play-by-play efficiency (EPA per play) instead of points for the form features
+- Apply the NFL's full tiebreaker rules in the playoff simulation
 
 ## Tech stack
 Python · pandas · NumPy · scikit-learn · Streamlit · nflreadpy

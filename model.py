@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
-from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import LinearRegression, LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -19,6 +19,20 @@ from sklearn.preprocessing import StandardScaler
 TEAM_ALIASES = {"OAK": "LV", "SD": "LAC", "STL": "LA"}
 
 FEATURES = ["elo_diff", "form_pf_diff", "form_pa_diff", "rest_diff"]
+# The total depends on how much both teams score and allow, not on who is better.
+TOTAL_FEATURES = ["form_pf_sum", "form_pa_sum"]
+
+# Current divisions (team -> (conference, division)), used for playoff odds.
+NFL_DIVISIONS = {
+    **{t: ("AFC", "AFC East") for t in ("BUF", "MIA", "NE", "NYJ")},
+    **{t: ("AFC", "AFC North") for t in ("BAL", "CIN", "CLE", "PIT")},
+    **{t: ("AFC", "AFC South") for t in ("HOU", "IND", "JAX", "TEN")},
+    **{t: ("AFC", "AFC West") for t in ("DEN", "KC", "LV", "LAC")},
+    **{t: ("NFC", "NFC East") for t in ("DAL", "NYG", "PHI", "WAS")},
+    **{t: ("NFC", "NFC North") for t in ("CHI", "DET", "GB", "MIN")},
+    **{t: ("NFC", "NFC South") for t in ("ATL", "CAR", "NO", "TB")},
+    **{t: ("NFC", "NFC West") for t in ("ARI", "LA", "SF", "SEA")},
+}
 
 
 @dataclass(frozen=True)
@@ -107,6 +121,8 @@ class TeamState:
             "form_pf_diff": self.form_pf[home] - self.form_pf[away],
             "form_pa_diff": self.form_pa[home] - self.form_pa[away],
             "rest_diff": float(np.clip(rest, -lim, lim)),
+            "form_pf_sum": self.form_pf[home] + self.form_pf[away],
+            "form_pa_sum": self.form_pa[home] + self.form_pa[away],
         }
 
     def elo_prob(self, home: str, away: str, neutral: bool = False) -> float:
@@ -156,6 +172,9 @@ def build_features(schedule: pd.DataFrame, cfg: Config = Config()) -> tuple[pd.D
             "home_team": g.home_team, "away_team": g.away_team,
             "home_score": g.home_score, "away_score": g.away_score,
             "spread_line": getattr(g, "spread_line", np.nan),
+            "total_line": getattr(g, "total_line", np.nan),
+            "margin": margin,
+            "total": g.home_score + g.away_score,
             **feats,
             "elo_prob": state.elo_prob(g.home_team, g.away_team, g.neutral),
             "tie": margin == 0,
@@ -178,6 +197,27 @@ def fit_model(train: pd.DataFrame):
 def predict_home_prob(model, feats: dict | pd.DataFrame) -> np.ndarray:
     X = pd.DataFrame([feats]) if isinstance(feats, dict) else feats
     return model.predict_proba(X[FEATURES])[:, 1]
+
+
+@dataclass
+class ScoreModels:
+    """Linear regressions for the home margin (spread) and combined points (total)."""
+    margin: object
+    total: object
+
+
+def fit_score_models(train: pd.DataFrame) -> ScoreModels:
+    margin = make_pipeline(StandardScaler(), LinearRegression())
+    margin.fit(train[FEATURES], train["home_score"] - train["away_score"])
+    total = make_pipeline(StandardScaler(), LinearRegression())
+    total.fit(train[TOTAL_FEATURES], train["home_score"] + train["away_score"])
+    return ScoreModels(margin, total)
+
+
+def predict_scores(models: ScoreModels, feats: dict | pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """Predicted home margin (+ = home favoured, same sign as nflverse spread_line) and total."""
+    X = pd.DataFrame([feats]) if isinstance(feats, dict) else feats
+    return models.margin.predict(X[FEATURES]), models.total.predict(X[TOTAL_FEATURES])
 
 
 def spread_prob(spread_line: pd.Series) -> pd.Series:
@@ -226,8 +266,12 @@ def team_table(features: pd.DataFrame, state: TeamState, season: int) -> pd.Data
     return out
 
 
-def upcoming_games(schedule: pd.DataFrame, state: TeamState, model) -> pd.DataFrame:
-    """Predictions for the next week of scheduled games that hasn't been played."""
+def upcoming_games(schedule: pd.DataFrame, state: TeamState, model,
+                   score_models: ScoreModels | None = None) -> pd.DataFrame:
+    """Predictions for the next week of scheduled games that hasn't been played.
+
+    With score_models, also predicts each game's margin and total.
+    """
     done = schedule[schedule["completed"]]
     todo = schedule[~schedule["completed"]]
     if not done.empty:  # skip old games that never got a score (e.g. cancelled)
@@ -242,33 +286,48 @@ def upcoming_games(schedule: pd.DataFrame, state: TeamState, model) -> pd.DataFr
     for g in week.itertuples(index=False):
         feats = st_.features(g.home_team, g.away_team, g.neutral, g.home_rest, g.away_rest)
         p = float(predict_home_prob(model, feats)[0])
-        rows.append({
+        spread_line = getattr(g, "spread_line", np.nan)
+        row = {
             "gameday": g.gameday, "away_team": g.away_team, "home_team": g.home_team,
             "home_win_prob": p,
             "pick": g.home_team if p >= 0.5 else g.away_team,
             "confidence": max(p, 1 - p),
-            "line_home_prob": float(spread_prob(pd.Series([getattr(g, "spread_line", np.nan)])).iloc[0]),
+            "line_home_prob": float(spread_prob(pd.Series([spread_line])).iloc[0]),
+            "spread_line": spread_line,
+            "total_line": getattr(g, "total_line", np.nan),
             "neutral": bool(g.neutral),
-        })
+        }
+        if score_models is not None:
+            margin, total = predict_scores(score_models, feats)
+            row["pred_margin"], row["pred_total"] = float(margin[0]), float(total[0])
+        rows.append(row)
     out = pd.DataFrame(rows)
     out.attrs["season"], out.attrs["week"] = int(first["season"]), first["week"]
     return out
 
 
 def predict_matchup(state: TeamState, model, home: str, away: str,
-                    neutral: bool = False, season: int | None = None) -> dict:
-    """Win probability for any pairing, using each team's current ratings."""
+                    neutral: bool = False, season: int | None = None,
+                    score_models: ScoreModels | None = None) -> dict:
+    """Win probability for any pairing, using each team's current ratings.
+
+    With score_models, also returns the predicted margin (+ = home favoured) and total.
+    """
     st_ = _copy_state(state)
     if season is not None:
         st_.roll_to_season(season)
     feats = st_.features(home, away, neutral)
     p = float(predict_home_prob(model, feats)[0])
-    return {
+    out = {
         "home_win_prob": p,
         "elo_home_win_prob": st_.elo_prob(home, away, neutral),
         "elo_spread": elo_to_spread(feats["elo_diff"]),  # + means home favoured
         "features": feats,
     }
+    if score_models is not None:
+        margin, total = predict_scores(score_models, feats)
+        out["margin"], out["total"] = float(margin[0]), float(total[0])
+    return out
 
 
 def _copy_state(state: TeamState) -> TeamState:
@@ -298,6 +357,7 @@ def walk_forward(features: pd.DataFrame, test_seasons, min_train_season: int) ->
         if train.empty or test.empty:
             continue
         test["model_prob"] = predict_home_prob(fit_model(train), test)
+        test["pred_margin"], test["pred_total"] = predict_scores(fit_score_models(train), test)
         out.append(test)
     return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
 
@@ -316,3 +376,160 @@ def score_predictions(preds: pd.DataFrame) -> pd.DataFrame:
     if len(vegas):
         rows["Betting line (reference)"] = _scores(vegas["home_win"], spread_prob(vegas["spread_line"]))
     return pd.DataFrame(rows).T
+
+
+def score_spreads(preds: pd.DataFrame) -> pd.DataFrame:
+    """Average miss, in points, on the margin and the total (games with betting lines only,
+    so every row is scored on the same games)."""
+    d = preds.dropna(subset=["spread_line", "total_line"])
+    if d.empty:
+        return pd.DataFrame()
+
+    def mae(pred, actual):
+        return float((pred - actual).abs().mean())
+
+    return pd.DataFrame({
+        "This model": {"games": len(d), "spread_mae": mae(d["pred_margin"], d["margin"]),
+                       "total_mae": mae(d["pred_total"], d["total"])},
+        "Elo only": {"games": len(d), "spread_mae": mae(d["elo_diff"].map(elo_to_spread), d["margin"]),
+                     "total_mae": np.nan},
+        "Betting line (reference)": {"games": len(d), "spread_mae": mae(d["spread_line"], d["margin"]),
+                                     "total_mae": mae(d["total_line"], d["total"])},
+    }).T
+
+
+# ---------------------------------------------------------------------------
+# Model vs betting line
+# ---------------------------------------------------------------------------
+EDGE_BINS = [0, 0.05, 0.10, 1.0]
+EDGE_LABELS = ["Under 5 pts", "5–10 pts", "Over 10 pts"]
+
+
+def line_comparison(preds: pd.DataFrame) -> pd.DataFrame:
+    """Back-tested games with a betting line, with the model's and the line's picks.
+
+    `edge` is the model's home win probability minus the line's. A spread of 0
+    (pick'em) gives the line no pick, so those games never count as disagreements.
+    """
+    d = preds[~preds["tie"]].dropna(subset=["spread_line"]).copy()
+    d["line_prob"] = spread_prob(d["spread_line"])
+    d["edge"] = d["model_prob"] - d["line_prob"]
+    d["model_pick"] = np.where(d["model_prob"] >= 0.5, d["home_team"], d["away_team"])
+    d["line_pick"] = np.select([d["spread_line"] > 0, d["spread_line"] < 0],
+                               [d["home_team"], d["away_team"]], default="")
+    d["winner"] = np.where(d["home_win"] == 1, d["home_team"], d["away_team"])
+    d["model_right"] = d["model_pick"] == d["winner"]
+    d["line_right"] = d["line_pick"] == d["winner"]
+    d["disagree"] = (d["line_pick"] != "") & (d["model_pick"] != d["line_pick"])
+    return d
+
+
+def disagreement_record(comp: pd.DataFrame) -> pd.DataFrame:
+    """How the model and the line did, grouped by how far apart they were."""
+    if comp.empty:
+        return pd.DataFrame()
+
+    def summary(d: pd.DataFrame) -> dict:
+        y = d["home_win"]
+        return {
+            "games": len(d),
+            "model_accuracy": d["model_right"].mean(),
+            "line_accuracy": d["line_right"].mean(),
+            "model_brier": ((d["model_prob"] - y) ** 2).mean(),
+            "line_brier": ((d["line_prob"] - y) ** 2).mean(),
+        }
+
+    rows = {}
+    gap = comp["edge"].abs()
+    for label, lo, hi in zip(EDGE_LABELS, EDGE_BINS[:-1], EDGE_BINS[1:]):
+        sub = comp[(gap >= lo) & (gap < hi)]
+        if len(sub):
+            rows[f"Probability gap {label}"] = summary(sub)
+    sub = comp[comp["disagree"]]
+    if len(sub):
+        rows["Picked different winners"] = summary(sub)
+    rows["All games with a line"] = summary(comp)
+    return pd.DataFrame(rows).T
+
+
+# ---------------------------------------------------------------------------
+# Playoff odds
+# ---------------------------------------------------------------------------
+def simulate_playoffs(schedule: pd.DataFrame, state: TeamState, season: int,
+                      n_sims: int = 10_000, divisions: dict = NFL_DIVISIONS,
+                      wildcards: int = 3, seed: int = 0) -> pd.DataFrame:
+    """Monte Carlo playoff odds: play out the rest of the regular season many times.
+
+    Each remaining game is decided by the Elo win probability (ratings are held
+    fixed during a simulated season). Each division winner makes the playoffs,
+    plus the `wildcards` best other teams in each conference. The top seed gets
+    the bye. Ties in the standings are broken by current point differential,
+    then at random: a simplification of the NFL's real tiebreakers.
+    """
+    teams = sorted(divisions)
+    idx = {t: i for i, t in enumerate(teams)}
+    n = len(teams)
+    reg = schedule[(schedule["season"] == season) & (schedule.get("game_type", "REG") == "REG")]
+    reg = reg[reg["home_team"].isin(idx) & reg["away_team"].isin(idx)]
+    done, todo = reg[reg["completed"]], reg[~reg["completed"]]
+
+    w, l, t, pdiff = (np.zeros(n) for _ in range(4))
+    for g in done.itertuples(index=False):
+        h, a, m = idx[g.home_team], idx[g.away_team], g.home_score - g.away_score
+        if m > 0:
+            w[h] += 1; l[a] += 1
+        elif m < 0:
+            w[a] += 1; l[h] += 1
+        else:
+            t[h] += 1; t[a] += 1
+        pdiff[h] += m; pdiff[a] -= m
+
+    st_ = _copy_state(state)
+    st_.roll_to_season(season)
+    p = np.array([st_.elo_prob(g.home_team, g.away_team, g.neutral) for g in todo.itertuples(index=False)])
+    rng = np.random.default_rng(seed)
+    home_wins = (rng.random((n_sims, len(todo))) < p).astype(float)
+    H = np.zeros((len(todo), n))
+    A = np.zeros((len(todo), n))
+    H[np.arange(len(todo)), todo["home_team"].map(idx).to_numpy()] = 1
+    A[np.arange(len(todo)), todo["away_team"].map(idx).to_numpy()] = 1
+    wins = (w + 0.5 * t) + home_wins @ H + (1 - home_wins) @ A  # ties count as half a win
+
+    # Standings key: wins first; point diff and a random draw only separate equal records.
+    key = wins + np.clip(pdiff, -400, 400) * 1e-4 + rng.random((n_sims, n)) * 1e-6
+
+    made = np.zeros((n_sims, n), dtype=bool)
+    div_win = np.zeros((n_sims, n), dtype=bool)
+    top_seed = np.zeros((n_sims, n), dtype=bool)
+    rows = np.arange(n_sims)
+    conf_of = {c for c, _ in divisions.values()}
+    for conf in sorted(conf_of):
+        conf_teams = np.array([idx[x] for x in teams if divisions[x][0] == conf])
+        winners = []
+        for div in sorted({d for c, d in divisions.values() if c == conf}):
+            members = np.array([idx[x] for x in teams if divisions[x][1] == div])
+            best = members[np.argmax(key[:, members], axis=1)]
+            div_win[rows, best] = True
+            winners.append(best)
+        winners = np.stack(winners, axis=1)  # (n_sims, divisions)
+        top_seed[rows, winners[rows, np.argmax(key[rows[:, None], winners], axis=1)]] = True
+        others = np.where(div_win[:, conf_teams], -np.inf, key[:, conf_teams])
+        wc = conf_teams[np.argsort(-others, axis=1)[:, :wildcards]]
+        made[rows[:, None], wc] = True
+    made |= div_win
+
+    out = pd.DataFrame({
+        "team": teams,
+        "conference": [divisions[x][0] for x in teams],
+        "division": [divisions[x][1] for x in teams],
+        "record": [f"{int(a)}-{int(b)}" + (f"-{int(c)}" if c else "") for a, b, c in zip(w, l, t)],
+        "elo": [st_.elo.get(x, st_.cfg.elo_start) for x in teams],
+        "proj_wins": wins.mean(axis=0),
+        "playoff_pct": made.mean(axis=0),
+        "division_pct": div_win.mean(axis=0),
+        "top_seed_pct": top_seed.mean(axis=0),
+    })
+    out.attrs["games_left"] = len(todo)
+    out.attrs["n_sims"] = n_sims
+    return out.sort_values(["conference", "playoff_pct", "proj_wins"],
+                           ascending=[True, False, False]).reset_index(drop=True)
