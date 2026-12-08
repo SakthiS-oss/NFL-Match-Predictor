@@ -58,15 +58,20 @@ markets miss one game in three.
 ## Run it locally
 
 ```bash
-git clone https://github.com/yourusername/nfl-match-predictor.git
-cd nfl-match-predictor
+git clone https://github.com/SakthiS-oss/NFL-Match-Predictor.git
+cd NFL-Match-Predictor
 python -m venv venv
 source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Run the tests with `pytest`.
+To run the tests, install the dev requirements and run `pytest`:
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
 
 ## Project layout
 

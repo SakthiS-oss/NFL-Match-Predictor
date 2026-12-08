@@ -123,7 +123,7 @@ with tab_match:
         comp = teams_df.loc[[home, away], list(cols)].rename(columns=cols).T
         comp.columns = [f"{home} (home)" if not neutral else home, away]
         st.dataframe(comp.style.format(lambda v: f"{v:.1f}" if isinstance(v, float) else v),
-                     use_container_width=True)
+                     width="stretch")
 
 # =========================
 # Upcoming games
@@ -143,7 +143,7 @@ with tab_week:
             line_home_prob=up["line_home_prob"] * 100,
         )[["gameday", "matchup", "pick", "confidence", "home_win_prob", "line_home_prob"]]
         st.dataframe(
-            show, hide_index=True, use_container_width=True,
+            show, hide_index=True, width="stretch",
             column_config={
                 "gameday": st.column_config.DateColumn("Date", format="ddd MMM D"),
                 "matchup": "Game",
@@ -162,7 +162,7 @@ with tab_rank:
     st.subheader(f"Elo power rankings — {SEASON}")
     st.dataframe(
         teams_df[["rank", "elo", "record", "point_diff", "form_points_for", "form_points_against", "elo_trend"]],
-        use_container_width=True, height=36 * 33,
+        width="stretch", height=36 * 33,
         column_config={
             "rank": "Rank",
             "elo": st.column_config.NumberColumn("Elo", format="%.0f"),
@@ -190,7 +190,7 @@ with tab_acc:
         scores = score_predictions(backtest)
         scores["accuracy"] *= 100
         st.dataframe(
-            scores, use_container_width=True,
+            scores, width="stretch",
             column_config={
                 "games": st.column_config.NumberColumn("Games", format="%d"),
                 "accuracy": st.column_config.NumberColumn("Accuracy", format="%.1f%%"),
@@ -200,9 +200,8 @@ with tab_acc:
             },
         )
         bt = backtest[~backtest["tie"]]
-        by_season = bt.groupby("season").apply(
-            lambda d: ((d["model_prob"] > 0.5) == d["home_win"]).mean() * 100
-        ).rename("Accuracy %")
+        correct = ((bt["model_prob"] > 0.5) == bt["home_win"]) * 100
+        by_season = correct.groupby(bt["season"]).mean().rename("Accuracy %")
         st.bar_chart(by_season, y_label="Accuracy %", x_label="Season")
 
         # Calibration: when the model says 70%, does that team win ~70% of the time?
@@ -214,5 +213,5 @@ with tab_acc:
         st.markdown("#### Calibration")
         st.caption("Predicted vs actual home-win rate. Close numbers mean the percentages can be trusted.")
         st.dataframe((calib[["predicted", "actual"]] * 100).round(1).join(calib["games"]),
-                     use_container_width=True)
+                     width="stretch")
     st.caption("For fun and learning only. Not betting advice.")
